@@ -13,14 +13,21 @@ core/                algorithms, no ROS (unit-testable, reused offline)
   detector.py        module 1: YOLO11n (COCO 'chair') on ONNX Runtime, CPU
   identify.py        module 2: red check (HSV red fraction + red-region span)
   ranging.py         module 3: range/bearing: ground contact (kept) vs known height (ablation)
+  tracker.py         module 4: static-target Kalman filter per candidate, odom frame, chi2 gating
+  grid_planner.py    module 6: LiDAR occupancy grid, inflated A*, pure pursuit, reactive safety layer
+  mission.py         modules 5, 7, 8: SPIN/EXPLORE search, APPROACH, FINAL visual servo, VERIFY, recovery
 eval/
   capture_dataset.py 300 auto-labelled frames (seeds 100-129) from the segmentation mask
   offline_eval.py    precision/recall, range/bearing error per distance bin, conf sweep, timing
   make_yolo_dataset.py  ~800 auto-labelled training frames (seeds 200-289), one class 'chair'
   train_detector.py  fine-tune YOLO11n on them (CPU), export ONNX
+  headless_trial.py  same Mission without ROS, lockstep (debugging; --oracle = perfect boxes)
+  batch.py           many seeded trials through run.py (ROS 2)
+  summarize.py       results/trials.csv -> results table per tag (results/summary.md)
 models/              yolo11n_*.onnx (COCO), chair_yolo11n_*.onnx (fine-tuned)
 nodes/               thin ROS 2 nodes around core/
   noisy_odom.py      /joint_states -> /odom
+  brain.py           perception + control loop (10 Hz on sim time), measures loop time per module
 sim/                 simulator side
   scene_gen.py       seeded scene: arena, red chair, decoys, red distractors, obstacles, lighting
   geometry.py        2D footprints: nearest point, distance, collision (pure python)
@@ -129,6 +136,30 @@ still decides the colour. Training seeds 200–289 are disjoint from the test se
 python eval/make_yolo_dataset.py
 python eval/train_detector.py                                   # CPU, about 20 min
 python eval/offline_eval.py --model models/chair_yolo11n_416.onnx
+```
+
+### Stage 4: brain (tracker, search, planning, final approach, state machine)
+* One state machine (`core/mission.py`): **SPIN** (360° look) → **EXPLORE** (drive ≤ 2.5 m into the most open
+  direction not yet visited, then spin again) → **APPROACH** (A* to a stand-off point about 1.4 m from the tracked chair
+  centre) → **FINAL** (visual servo on fresh camera range/bearing only; odometry is never trusted for the last metre)
+  → **VERIFY** (stand still 0.5 s, re-check) → **DONE** = `TARGET_REACHED`. **BACKUP** after 3 s without progress;
+  if the robot is blocked in FINAL, it retries from another side of the chair.
+* Two bugs found in headless testing and fixed:
+  1. The safety layer stopped the robot for a box *beside* it. It now uses only returns in front of the body,
+     within a corridor 4 cm wider than the robot.
+  2. Switching to visual servoing 2.6 m out sent the robot along a line that grazed an obstacle. FINAL now starts
+     only at the A*-planned stand-off point (or within 1.8 m).
+* Headless check with perfect boxes, seeds 0–19: 16/20 succeed, 0 collisions, 0 wrong targets. All 4 failures were timeouts.
+  Seed 8: A* found no path because odometry drift had smeared the map around the robot, so the robot waited forever.
+  Fix: with no path, drive straight at the chair under the safety layer, and back up if stuck. Seed 8 now succeeds.
+  Seeds 11 and 18 still time out (see failure analysis).
+* First ROS 2 trial (seed 7, YOLO): success at 12.75 s, final range 1.062 m, heading 0.38°,
+  loop mean 18.4 ms / worst 25.5 ms at 10 Hz.
+
+```bash
+python run.py --seed 7 --gui                     # one full trial through ROS 2
+python eval/batch.py --seeds 0-19 --tag main     # 20 trials -> results/trials.csv
+python eval/summarize.py
 ```
 
 ## Assumptions (running list)

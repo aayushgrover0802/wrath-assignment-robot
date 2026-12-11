@@ -1,0 +1,2 @@
+seed,tag,condition,success,wrong_target,collision,collided_with,declared_reached,timeout,time_s,final_range_m,range_err_m,final_heading_deg,stopped,approached,cam_pitch_deg,odom_noise_scale,loop_mean_ms,loop_worst_ms,loop_hz,fail_reason,wall_time_s
+7,main,lighting,1,0,0,,1,0,12.75,1.062,0.062,0.38,1,target,0.0,1.0,18.4,25.5,9.99,,13.7
