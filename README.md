@@ -1,7 +1,21 @@
 # Vision-guided UGV: search and approach the red chair (PyBullet + ROS 2)
 
-Wrath Technologies robotics intern assignment. Work in progress, built in stages.
-Each stage is one commit, and this log says what each one added.
+A simulated differential-drive robot finds the red chair in a random cluttered room with a fine-tuned YOLO11n on CPU,
+avoids obstacles with a 2D LiDAR, and stops 1.0 m in front of the chair, facing it.
+
+**Results (20 seeded trials, ROS 2, real time):** 16/20 success, **0 wrong targets, 0 collisions**, final range error
+median 3.9 cm, heading 1.0°, median 14.6 s, loop 10 Hz (16.4 ms mean, 31.5 ms worst, CPU only).
+Details: [`docs/design_note.md`](docs/design_note.md) · tables in `results/summary.md` · AI usage: [`docs/ai_usage.md`](docs/ai_usage.md)
+
+## Quick start
+```bash
+python3 -m venv --system-site-packages --prompt wrath-ugv .venv
+source scripts/env.sh                      # ROS 2 Humble + venv
+pip install -r requirements.txt
+python run.py --seed 7 --gui               # one trial; appends a row to results/trials.csv
+python eval/batch.py --seeds 0-19 --tag main && python eval/summarize.py
+```
+Seed list: trials 0–19 (`results/seeds.txt`), perception test 100–129, detector training 200–289.
 
 ## Layout
 
