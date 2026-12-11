@@ -16,7 +16,9 @@ core/                algorithms, no ROS (unit-testable, reused offline)
 eval/
   capture_dataset.py 300 auto-labelled frames (seeds 100-129) from the segmentation mask
   offline_eval.py    precision/recall, range/bearing error per distance bin, conf sweep, timing
-models/              yolo11n_320.onnx, yolo11n_416.onnx
+  make_yolo_dataset.py  ~800 auto-labelled training frames (seeds 200-289), one class 'chair'
+  train_detector.py  fine-tune YOLO11n on them (CPU), export ONNX
+models/              yolo11n_*.onnx (COCO), chair_yolo11n_*.onnx (fine-tuned)
 nodes/               thin ROS 2 nodes around core/
   noisy_odom.py      /joint_states -> /odom
 sim/                 simulator side
@@ -116,6 +118,17 @@ python eval/capture_dataset.py
 python eval/offline_eval.py --oracle
 python eval/offline_eval.py --model models/yolo11n_416.onnx
 python eval/offline_eval.py --model models/yolo11n_320.onnx
+```
+
+**Finding: the COCO model is not good enough.** At conf 0.25 it found the red chair in only 57/222 visible frames
+(recall 0.26, and 0 beyond 4 m). Precision was 0.98. Our chairs are built from boxes and look nothing like COCO's
+photographs of chairs. **Fix: fine-tune** on auto-labelled sim frames. The class is a generic `chair`, so the red check
+still decides the colour. Training seeds 200–289 are disjoint from the test seeds (100–129) and the trial seeds (0–19).
+
+```bash
+python eval/make_yolo_dataset.py
+python eval/train_detector.py                                   # CPU, about 20 min
+python eval/offline_eval.py --model models/chair_yolo11n_416.onnx
 ```
 
 ## Assumptions (running list)

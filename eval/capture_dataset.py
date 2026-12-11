@@ -52,15 +52,15 @@ def frame_labels(world, scene, seg, x, y, yaw):
     return labels
 
 
-def sample_pose(rng, scene, target):
+def sample_pose(rng, scene, target, d_range=(1.0, 6.0), p_random_yaw=0.2):
     objs = scene["objects"]
     lim = C.ARENA_SIZE / 2 - C.ROBOT_RADIUS - 0.05
     for _ in range(500):
-        d = rng.uniform(1.0, 6.0)                      # camera -> chair centre-ish
+        d = rng.uniform(*d_range)                      # camera -> chair centre-ish
         a = rng.uniform(-math.pi, math.pi)
         cx, cy = target["x"] + d * math.cos(a), target["y"] + d * math.sin(a)
         look = math.atan2(target["y"] - cy, target["x"] - cx)
-        yaw = rng.uniform(-math.pi, math.pi) if rng.random() < 0.2 else look + math.radians(rng.uniform(-25, 25))
+        yaw = rng.uniform(-math.pi, math.pi) if rng.random() < p_random_yaw else look + math.radians(rng.uniform(-25, 25))
         x, y = cx - C.CAM_FORWARD * math.cos(yaw), cy - C.CAM_FORWARD * math.sin(yaw)
         if abs(x) > lim or abs(y) > lim:
             continue

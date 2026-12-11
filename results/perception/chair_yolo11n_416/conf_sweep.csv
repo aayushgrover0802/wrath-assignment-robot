@@ -1,0 +1,8 @@
+conf,precision,recall,tp,fp,fn,fp_kinds
+0.05,0.9283,0.9283,207,16,16,"{""FP:decoy"": 2, ""FP:red_distractor"": 9, ""FP:background"": 5}"
+0.1,0.9505,0.9462,211,11,12,"{""FP:decoy"": 3, ""FP:red_distractor"": 4, ""FP:background"": 4}"
+0.15,0.9685,0.9641,215,7,8,"{""FP:decoy"": 2, ""FP:red_distractor"": 2, ""FP:background"": 3}"
+0.25,0.9773,0.9641,215,5,8,"{""FP:decoy"": 2, ""FP:red_distractor"": 2, ""FP:background"": 1}"
+0.35,0.977,0.9507,212,5,11,"{""FP:decoy"": 2, ""FP:red_distractor"": 2, ""FP:background"": 1}"
+0.5,0.9906,0.9417,210,2,13,"{""FP:decoy"": 1, ""FP:red_distractor"": 1}"
+0.65,1.0,0.9324,207,0,15,{}

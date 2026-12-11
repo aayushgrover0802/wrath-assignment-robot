@@ -2,7 +2,7 @@
 numpy
 pybullet
 opencv-python
-matplotlib
+matplotlib>=3.8   # Ubuntu's 3.5 is built for numpy 1.x
 onnxruntime
 # Only to export the ONNX models (the robot itself only needs onnxruntime):
 #   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && pip install ultralytics onnx

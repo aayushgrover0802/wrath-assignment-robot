@@ -215,8 +215,8 @@ def main():
         fig.tight_layout()
         fig.savefig(os.path.join(out_dir, "range_bearing.png"), dpi=110)
         plt.close(fig)
-    except ImportError:
-        print("matplotlib missing: skipped plot")
+    except Exception as e:   # plotting must never kill the evaluation
+        print(f"plot skipped: {e}")
 
     def ms(v):
         return f"mean {np.mean(v):.1f} ms, p95 {np.percentile(v, 95):.1f} ms, max {np.max(v):.1f} ms" if v else "n/a"
