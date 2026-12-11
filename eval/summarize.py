@@ -54,7 +54,10 @@ def main():
     path = os.path.join(REPO, "results", "trials.csv")
     if not os.path.exists(path):
         sys.exit("no results/trials.csv yet")
-    rows = list(csv.DictReader(open(path)))
+    latest = {}
+    for r in csv.DictReader(open(path)):               # keep the LAST run of each (tag, seed)
+        latest[(r["tag"], r["seed"])] = r
+    rows = list(latest.values())
     tags = []
     for r in rows:
         if r["tag"] not in tags:

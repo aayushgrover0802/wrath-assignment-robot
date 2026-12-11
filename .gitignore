@@ -1,9 +1,8 @@
 __pycache__/
 *.pyc
 results/scenes/
-results/runs/
 results/*.png
 data/
-runs/
+/runs/
 *.pt
 .venv/
