@@ -6,14 +6,20 @@ Each stage is one commit, and this log says what each one added.
 ## Layout
 
 ```
+run.py               ONE command per trial: python run.py --seed 7
 config.py            every number (robot, camera, LiDAR, arena, success criteria)
+core/                algorithms, no ROS (unit-testable, reused offline)
+  odometry.py        wheel odometry with per-wheel scale error + heading drift
+nodes/               thin ROS 2 nodes around core/
+  noisy_odom.py      /joint_states -> /odom
 sim/                 simulator side
   scene_gen.py       seeded scene: arena, red chair, decoys, red distractors, obstacles, lighting
   geometry.py        2D footprints: nearest point, distance, collision (pure python)
   diff_drive.py      kinematic diff-drive with velocity/acceleration limits
   pb_world.py        PyBullet world: build scene, camera (+ segmentation mask), LiDAR, contacts
   ros_bridge.py      rclpy node: the simulator's whole ROS 2 interface
-  run_sim.py         simulator entry point: build, step, publish, apply /cmd_vel
+  run_sim.py         simulator entry point: build, step, publish, apply /cmd_vel, end + score the trial
+  scorer.py          success criteria from ground truth -> one CSV row
 scripts/check_env.sh prints GPU / OS / ROS / python package versions
 ```
 
@@ -34,6 +40,7 @@ scripts/check_env.sh prints GPU / OS / ROS / python package versions
 | `/camera/camera_info` | sensor_msgs/CameraInfo | 10 Hz | fx = fy ≈ 465.6 px |
 | `/scan` | sensor_msgs/LaserScan | 10 Hz | 720 beams, 5 m, σ = 1 cm |
 | `/joint_states` | sensor_msgs/JointState | 20 Hz | perfect encoders; noise is added in the odom node |
+| `/odom` | nav_msgs/Odometry | 20 Hz | **the brain's only pose source**: noisy, origin = start pose |
 | `/gt/robot_pose` | geometry_msgs/PoseStamped | 20 Hz | **scoring/logging only** |
 | `/cmd_vel` | geometry_msgs/Twist | in | clamped to 0.5 m/s, 1.5 rad/s, 0.5 s timeout |
 | `/mission_status` | std_msgs/String | in | `TARGET_REACHED` ends the trial |
@@ -41,7 +48,7 @@ scripts/check_env.sh prints GPU / OS / ROS / python package versions
 ## Setup (Ubuntu 22.04, ROS 2 Humble)
 
 ```bash
-python3 -m venv --system-site-packages .venv   # system site-packages so ROS 2's rclpy is visible
+python3 -m venv --system-site-packages --prompt wrath-ugv .venv   # system site-packages so ROS 2's rclpy is visible
 source scripts/env.sh                          # sources ROS 2 Humble, then activates .venv
 pip install -r requirements.txt
 ```
@@ -65,6 +72,24 @@ python sim/run_sim.py --seed 7 --gui                         # terminal A
 ros2 topic hz /camera/image_raw ; ros2 topic hz /scan        # terminal B (source scripts/env.sh first)
 ros2 run rqt_image_view rqt_image_view /camera/image_raw
 ros2 run teleop_twist_keyboard teleop_twist_keyboard
+```
+
+### Stage 2: noisy odometry, scorer, one-command trial
+* `core/odometry.py`: each wheel's radius is mis-calibrated by its own 2–4 % (sign random per seed), plus a constant
+  heading drift of 0.001–0.002 rad/s. Example (seed 7): after 5 m straight and a 458° turn, the estimate is off by
+  16 cm in position and 15° in heading.
+* `sim/scorer.py`: success = declared TARGET_REACHED, stayed stopped for 1 s, camera→nearest chair point 1.0 ± 0.2 m,
+  heading within ±15°, no collision, under 120 s. **Wrong target** = declared while the nearest object within ±20° of the
+  optical axis is a decoy or a red non-chair. Each failure gets one reason: collision / timeout / wrong_target / range / heading / not_stopped.
+* `run.py`: starts odometry + brain + simulator. The simulator holds sim time at 0 until the brain publishes `READY`,
+  so model loading never eats into the 120 s. It appends one row to `results/trials.csv` and saves the trajectory and brain messages
+  to `results/runs/<tag>/seed_<N>.json`.
+
+Test (no brain yet):
+```bash
+python run.py --seed 7 --no-brain --gui                                                # terminal A
+ros2 topic echo /odom --field pose.pose.position                                       # terminal B
+ros2 topic pub --once /mission_status std_msgs/msg/String "{data: TARGET_REACHED}"     # ends the trial -> CSV row
 ```
 
 ## Assumptions (running list)
