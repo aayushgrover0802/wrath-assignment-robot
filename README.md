@@ -10,6 +10,13 @@ run.py               ONE command per trial: python run.py --seed 7
 config.py            every number (robot, camera, LiDAR, arena, success criteria)
 core/                algorithms, no ROS (unit-testable, reused offline)
   odometry.py        wheel odometry with per-wheel scale error + heading drift
+  detector.py        module 1: YOLO11n (COCO 'chair') on ONNX Runtime, CPU
+  identify.py        module 2: red check (HSV red fraction + red-region span)
+  ranging.py         module 3: range/bearing: ground contact (kept) vs known height (ablation)
+eval/
+  capture_dataset.py 300 auto-labelled frames (seeds 100-129) from the segmentation mask
+  offline_eval.py    precision/recall, range/bearing error per distance bin, conf sweep, timing
+models/              yolo11n_320.onnx, yolo11n_416.onnx
 nodes/               thin ROS 2 nodes around core/
   noisy_odom.py      /joint_states -> /odom
 sim/                 simulator side
@@ -90,6 +97,25 @@ Test (no brain yet):
 python run.py --seed 7 --no-brain --gui                                                # terminal A
 ros2 topic echo /odom --field pose.pose.position                                       # terminal B
 ros2 topic pub --once /mission_status std_msgs/msg/String "{data: TARGET_REACHED}"     # ends the trial -> CSV row
+```
+
+### Stage 3: perception and offline evaluation
+* `eval/capture_dataset.py`: 300 frames from seeds 100–129, which are disjoint from the trial seeds. Camera 1–6 m from the red
+  chair, facing it ±25°, and 20 % of frames face a random direction. Labels come from PyBullet's segmentation mask.
+* Red check (`core/identify.py`). These choices were measured on the dataset:
+  * A wide hue window (±20°, saturation ≥ 100) lets warm 2800 K light tint grey chairs orange-red, so we use
+    **±12° and saturation ≥ 170**.
+  * "Red fraction in the box" alone accepted decoys standing in front of the red chair (up to 51 % red), so we add
+    **red span ≥ 0.6**: the red pixels must fill the box, not only a corner of it.
+* Range (`core/ranging.py`): ground contact vs. known chair height. Both are evaluated in each distance bin.
+* Results: `results/perception/<model>/summary.md` and `range_bearing.png`. The `oracle` run (ground-truth boxes) isolates
+  modules 2 and 3 from the detector.
+
+```bash
+python eval/capture_dataset.py
+python eval/offline_eval.py --oracle
+python eval/offline_eval.py --model models/yolo11n_416.onnx
+python eval/offline_eval.py --model models/yolo11n_320.onnx
 ```
 
 ## Assumptions (running list)

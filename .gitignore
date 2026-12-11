@@ -6,5 +6,4 @@ results/*.png
 data/
 runs/
 *.pt
-!models/*.pt
 .venv/

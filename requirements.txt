@@ -4,4 +4,6 @@ pybullet
 opencv-python
 matplotlib
 onnxruntime
-# ultralytics  -> installed in Stage 3 only if we fine-tune the detector (pulls in torch)
+# Only to export the ONNX models (the robot itself only needs onnxruntime):
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu && pip install ultralytics onnx
+#   cd models && yolo export model=yolo11n.pt format=onnx imgsz=416
