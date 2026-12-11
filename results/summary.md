@@ -25,3 +25,29 @@
 | Collisions, total | 0 |
 | Loop rate on CPU | 10.0 Hz achieved; perception+control cycle mean 17.1 ms, worst 168.2 ms |
 | Failure reasons | {'timeout': 9} |
+
+### stress_pitch5 (10 trials, seeds 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+
+| Metric | Result |
+|---|---|
+| Success rate | 0/10 = 0 % |
+| Wrong-target rate (stopped at a decoy) | 0/10 |
+| Final range error, median / worst (successes) | n/a |
+| Final heading error, median / worst (successes) | n/a |
+| Time to reach target, median | n/a |
+| Collisions, total | 0 |
+| Loop rate on CPU | 10.0 Hz achieved; perception+control cycle mean 17.3 ms, worst 46.9 ms |
+| Failure reasons | {'range': 6, 'timeout': 4} |
+
+### stress_det2hz (10 trials, seeds 0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+
+| Metric | Result |
+|---|---|
+| Success rate | 1/10 = 10 % |
+| Wrong-target rate (stopped at a decoy) | 0/10 |
+| Final range error, median / worst (successes) | 0.055 m / 0.055 m |
+| Final heading error, median / worst (successes) | 0.310 deg / 0.310 deg |
+| Time to reach target, median (successes) | 32.5 s |
+| Collisions, total | 0 |
+| Loop rate on CPU | 10.0 Hz achieved; perception+control cycle mean 3.5 ms, worst 27.4 ms |
+| Failure reasons | {'timeout': 9} |

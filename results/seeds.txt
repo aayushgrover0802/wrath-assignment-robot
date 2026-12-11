@@ -1,2 +1,4 @@
 2026-12-11 11:36 --seeds 0-19 --tag main
 2026-12-11 11:49 --seeds 0-9 --tag ablation_height -- --range-method height
+2026-12-11 12:28 --seeds 0-9 --tag stress_pitch5 --cam-pitch-deg 5
+2026-12-11 12:41 --seeds 0-9 --tag stress_det2hz -- --detector-hz 2
