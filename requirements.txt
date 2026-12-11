@@ -1,0 +1,7 @@
+# Install inside .venv (created with --system-site-packages so ROS 2 rclpy is visible).
+numpy
+pybullet
+opencv-python
+matplotlib
+onnxruntime
+# ultralytics  -> installed in Stage 3 only if we fine-tune the detector (pulls in torch)
