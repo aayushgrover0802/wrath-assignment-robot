@@ -1,104 +1,179 @@
-# Design note: vision-guided UGV search and approach
+# Design note
 
-PyBullet + ROS 2 Humble, Python 3.10, i7-11800H laptop CPU. All numbers below come from `results/`.
+## 1. Overview
 
-## 1. Architecture
+There are two processes, and they only talk over ROS 2 topics.
 
-```
-            ROS 2 topics (the only coupling)
- ┌───────────────── sim (PyBullet) ─────────────────┐      ┌──────────────── brain (10 Hz, sim time) ─────────────────┐
- │ seeded scene → camera 640×480 (+seg mask)        │ img  │ YOLO11n-chair (ONNX, CPU) → red check → range/bearing   │
- │ 2D LiDAR (720 rays) · kinematic diff-drive       │ scan │ → Kalman tracker (odom frame) → state machine           │
- │ perfect wheel encoders → /joint_states           │      │   SPIN / EXPLORE / APPROACH (A*) / FINAL (visual servo) │
- │ scorer: ground truth only, writes trials.csv     │◀cmd──│   / VERIFY / BACKUP → /cmd_vel, TARGET_REACHED          │
- └──────────────────────────────────────────────────┘      └──────────────────────────────────────────────────────────┘
-                 noisy_odom: /joint_states → /odom (per-wheel 2–4 % scale error + 0.001–0.002 rad/s drift)
-```
-All algorithms live in `core/` without ROS. The same code runs in the ROS node, in the offline perception test and in a
-lockstep debugging harness. `python run.py --seed N` runs one trial. The simulator holds sim time at 0 until the brain reports `READY`.
+- **Simulator** (`sim/run_sim.py`, PyBullet). It builds a seeded scene and renders the camera (640x480, 69 deg HFOV, 0.30 m high).
+  It ray-casts a 720-beam 2D LiDAR and moves a kinematic diff-drive base from `/cmd_vel`. It also scores the trial from ground truth.
+- **Brain** (`nodes/brain.py`). A 10 Hz timer on sim time runs this chain each tick: detector, red check, range/bearing, tracker, state machine,
+  then `/cmd_vel`.
 
-**Simulator: PyBullet.** It runs on the CPU only and installs with pip, so reviewers can rerun any seed on a plain laptop. It uses the same
-Python as ROS 2 Humble. It provides real contact queries, and its segmentation mask auto-labels the perception data.
-*Rejected:* Gazebo (heavier setup, and labels need plugins). The robot is **kinematic**: velocity and acceleration limits, no wheel dynamics.
+A separate node turns perfect wheel encoder readings into noisy odometry. Each wheel gets its own 2-4 % scale error, plus 0.001-0.002 rad/s of heading
+drift. That noisy odometry is the brain's only pose source. `run.py --seed N` starts all three, and the simulator holds the clock at 0 until the brain
+reports READY.
+
+All the algorithms are in `core/` with no ROS imports. The same code runs in the ROS node, in the offline perception test
+(`eval/offline_eval.py`) and in a lockstep debug harness (`eval/headless_trial.py`).
+
+**Why PyBullet.**
+- It runs on the CPU only and installs with pip, so anyone can rerun the seeds on a normal laptop.
+- It uses the same Python as ROS 2 Humble.
+- It has real contact queries.
+- The camera returns a segmentation mask, which gives free labels for the perception dataset.
+
+Gazebo was the alternative. It needs a heavier setup and plugins for labels.
 
 ## 2. Assumptions
-* **"Facing the chair"** means the optical axis is within ±15° of the chair's footprint centre. Approach from any side is allowed.
-* **Range** is measured from the camera to the nearest point of the chair's 2D footprint. The camera (0.30 m) is below the seat, so the legs are nearest.
-* **A collision** is a simulator contact *or* any overlap with an object footprint. The robot physically fits under a chair seat, but we still
-  count that. The trial ends at the first contact.
-* **"Stops":** after `TARGET_REACHED`, the robot must stay below 0.05 m/s and 0.1 rad/s for 1 s. It is scored at the end of that second.
-* **Scene:** the target and the decoys use the same chair geometry, so only colour separates them. Every seed has ≥ 2 decoys, a red barrel, sometimes a red box,
-  6–8 obstacles and an 8 × 8 m arena. In 78 % of seeds the target starts outside the camera's FOV. Lighting is randomised for every seed. About 1/3 of seeds get a strong
-  lighting change (dim + warm 2800–3800 K or bright + cool 7500–9500 K), and about 1/3 get Gaussian pixel noise (σ = 8–15).
-* The perception dataset (seeds 100–129) and the detector's training data (200–289) are disjoint from the trial seeds (0–19).
+
+- **Facing the chair:** the camera axis is within 15 deg of the chair's footprint centre. The robot can approach from any side.
+- **Range:** measured from the camera to the nearest point of the chair's footprint. The camera is below the seat, so the legs are the nearest part.
+- **Collision:** a PyBullet contact, or the robot circle overlapping any object footprint. The robot (0.26 m tall) fits under a chair
+  seat (0.40 m), so contacts alone would miss that case. The trial ends at the first collision.
+- **Stopped:** after TARGET_REACHED, the robot stays below 0.05 m/s and 0.1 rad/s for 1 s. It is scored at the end of that second.
+- **Scene:** the target and the decoys use the same chair geometry. Every scene has
+  - at least 2 decoys,
+  - a red barrel, plus a red box in half the scenes,
+  - 6-8 obstacles,
+  - an 8x8 m arena.
+
+  The target starts outside the camera view in 78 of the first 100 seeds. Light colour, direction and intensity change in every seed.
+  About a third of the seeds get a strong lighting change (2800-3800 K dim, or 7500-9500 K bright). About a third get pixel noise (sigma 8-15).
+- **Seeds:** trials 0-19, perception test 100-129, detector training 200-289.
 
 ## 3. Module choices
 
-| # | Chosen | Rejected alternative | Evidence that would make us switch |
+| Module | Chosen | Rejected | What would make me switch |
 |---|---|---|---|
-| 1 Detector | YOLO11n **fine-tuned** on 800 auto-labelled sim frames (class `chair`), ONNX Runtime CPU, 416 px, conf ≥ 0.25 (low: a miss costs only time, while the red check and the tracker guard against decoys) | COCO-pretrained YOLO11n. Measured target recall **0.26**, and 0 beyond 4 m | Real images (sim-to-real gap); 320 px if the CPU budget tightens (416 px already costs only 15 ms) |
-| 2 Identification | HSV in the box: red fraction ≥ 0.10 (hue ±12°, saturation ≥ 170) **and** red-region span ≥ 0.6 of the box | Wide hue window (±20°, saturation ≥ 100): warm light turned grey chairs red. Red fraction alone: a decoy in front of the red chair reached 51 % red | Target acceptance < 95 % under new lighting → CLIP on crops |
-| 3 Range/bearing | **Ground contact**: `Z = h·fy/(v−cy)`, error grows like `Z²/(h·fy)` (0.7 cm/px at 1 m, 18 cm/px at 5 m) | **Known chair height**: the top leaves the image at about 1.2 m, so it cannot range at the 1.0 m stop (ablation below) | Camera pitch unknown or changing (stress S1) → fuse the LiDAR return inside the detected bearing |
-| 4 Tracker | Static-target KF per candidate in the odom frame, χ² gate, confirm after 3 hits, drop after 8 misses in view | No tracker | — (it is what rejects one-frame decoy hits) |
-| 5 Search | Spin 360° at 0.6 rad/s, then drive ≤ 2.5 m into the most open LiDAR direction not yet visited | Frontier exploration (more code than the time allowed) | Timeouts before first sighting |
-| 6 Planning | LiDAR hit grid (0.1 m), inflated by radius + 12 cm, A*; reactive layer only *slows/stops* | Pure reactive avoidance (VFH): local minima behind boxes | Seeds 13/18: approach blocked (see failures) |
-| 7 Final approach | Visual servo on **fresh camera** range/bearing: w = 1.5·b, v = 0.5·(r−1), 3 cm dead band. Stop after 5 ticks within 5 cm / 3.5°, then VERIFY | Drive to the odometry stand-off point: odometry drifts 2–4 %, the camera does not | — |
-| 8 Mission | Finite state machine (states in §1) with BACKUP after 3 s without progress, and a switch of chair side when blocked | Behaviour tree | More recovery branches than an FSM stays readable with |
+| 1. Detector | YOLO11n fine-tuned on about 800 labelled sim frames (one class, `chair`), ONNX Runtime on CPU, 416 px input, confidence 0.25 | COCO-pretrained YOLO11n: target recall 0.26, nothing found beyond 4 m | Real images. Dropping to 320 px if the CPU budget gets tight (416 px costs 15 ms) |
+| 2. Is it the red chair? | In the detection box: red pixel fraction >= 0.10 (hue within 12 deg of red, saturation >= 170) and the red area spans >= 60 % of the box | A wider hue/saturation window let grey chairs pass under warm light. Fraction alone accepted decoys standing in front of the red chair (up to 51 % red) | Target acceptance under 95 % in new lighting. Then try CLIP on crops |
+| 3. Range and bearing | Ground contact: `Z = h * fy / (v - cy)` from the box bottom edge. The error grows with Z^2, about 0.7 cm per pixel at 1 m and 18 cm per pixel at 5 m | Known chair height (`Z = fy * H / box_height`): the top of the chair leaves the frame at about 1.2 m, so it can't measure at the stop distance | An unknown or changing camera pitch (stress test 1). Then add the LiDAR range along the detection bearing |
+| 4. Tracker | Static-target Kalman filter per candidate in the odom frame. Chi-square gating, confirmed after 3 hits, dropped after 8 misses while in view | Acting on the latest frame only | Never needed it; the tracker is what filters out one-frame decoy hits |
+| 5. Search | Spin 360 deg, then drive up to 2.5 m towards the most open LiDAR direction not visited yet, and repeat | Frontier exploration (didn't have time to write it properly) | Timeouts before the first sighting |
+| 6. Planning | LiDAR hit grid (0.1 m) inflated by the robot radius + 12 cm, A* on it, pure pursuit. A reactive layer slows or stops for anything in front | Purely reactive avoidance (it gets stuck behind boxes) | The blocked-approach failures in seeds 13 and 18 |
+| 7. Final approach | Visual servoing on fresh camera measurements: `w = 1.5*bearing`, `v = 0.5*(range - 1.0)`, 3 cm dead band. Stops after 5 ticks within 5 cm and 3.5 deg, then VERIFY | Driving to the stand-off point using odometry (2-4 % drift) | - |
+| 8. Mission logic | State machine: SPIN, EXPLORE, APPROACH, FINAL, VERIFY, DONE, plus BACKUP after 3 s with no progress | Behaviour tree | More recovery cases than a state machine can handle cleanly |
 
 ## 4. Results
 
-**4.1 Offline perception** (300 frames, 222 with the red chair visible, decoys present). `results/perception/*/summary.md`
-* COCO YOLO11n: precision 0.98, **recall 0.26**. Fine-tuned: **precision 0.977, recall 0.964** (5 FP: 2 decoy, 2 red barrel, 1 background).
-  By condition: nominal P 0.989 / R 0.978, noise 0.988 / 0.965, strong lighting 0.938 / 0.938.
-* Median absolute range error (ground contact / known height): **<1 m 2.3 / 16.4 cm** (height valid in 2/32 frames), **1–2 m 2.0 / 4.7 cm**,
-  **2–4 m 5.3 / 8.6 cm**, **4–6 m 12.6 / 16.6 cm**. The p90 at 2–6 m (23–38 cm) comes from occluded feet. Bearing error 0.2–1.3°.
-  Plot: `results/perception/chair_yolo11n_416/range_bearing.png`.
+### 4.1 Offline perception
 
-**4.2 Closed loop:** 20 seeded trials through ROS 2 in real time (`results/trials.csv`, seeds 0–19)
+Test set: 300 frames, with the red chair visible in 222 of them. Full numbers are in `results/perception/*/summary.md`.
+
+**Detection.** The COCO model had precision 0.98 but recall only 0.26. After fine-tuning:
+- precision 0.977, recall 0.964
+- 5 false positives: 2 decoys, 2 red barrels, 1 background
+
+Fine-tuned results by condition:
+
+| Condition | Precision | Recall |
+|---|---|---|
+| Nominal | 0.989 | 0.978 |
+| Noise | 0.988 | 0.965 |
+| Strong lighting | 0.938 | 0.938 |
+
+**Range.** Median absolute range error:
+
+| Distance | Ground contact | Known height |
+|---|---|---|
+| < 1 m | 2.3 cm | 16.4 cm (valid in 2/32 frames) |
+| 1-2 m | 2.0 cm | 4.7 cm |
+| 2-4 m | 5.3 cm | 8.6 cm |
+| 4-6 m | 12.6 cm | 16.6 cm |
+
+The larger 90th-percentile errors at 2-6 m (23-38 cm) come from chairs with their feet hidden behind other objects. Bearing error is 0.2-1.3 deg.
+
+### 4.2 Closed loop
+
+20 trials, seeds 0-19:
 
 | Metric | Result |
 |---|---|
-| Success rate | **16/20 = 80 %** |
-| Wrong-target rate | **0/20** |
+| Success rate | 16/20 (80 %) |
+| Wrong target | 0/20 |
 | Final range error, median / worst | 0.039 m / 0.079 m |
-| Final heading error, median / worst | 1.03° / 1.41° |
-| Time to reach target, median | 14.6 s |
-| Collisions, total | **0** |
-| Loop rate on CPU | 10.0 Hz achieved; cycle mean 16.4 ms, worst 31.5 ms |
+| Final heading error, median / worst | 1.03 / 1.41 deg |
+| Time to target, median | 14.6 s |
+| Collisions | 0 |
+| Loop rate | 10 Hz, 16.4 ms mean, 31.5 ms worst |
 
-All 4 failures are timeouts (§4.6). The consistent +4 cm stopping bias comes from the box bottom edge sitting about 1 px below the true foot contact.
+The robot always stops about 4 cm long. The box bottom edge sits about one pixel below the real contact point.
 
-**4.3 Ablation, module 3** (same pipeline, seeds 0–9): ground contact **9/10**¹ vs known height **1/10** (9 timeouts). Known height ranges
-fine at 2–6 m but returns nothing once the backrest leaves the frame (about 1.2 m), so FINAL never gets an in-tolerance range.
-**Kept: ground contact.** ¹ seeds 0–9 of the main run.
+### 4.3 Ablation (module 3, seeds 0-9)
 
-**4.4 Stress tests.** Predictions were committed before running (`docs/stress_predictions.md`, see git history). Seeds 0–9.
+Ground contact succeeded in 9/10 trials, known height in 1/10 (9 timeouts). Known height works at 2-6 m, but once the backrest leaves the
+image at about 1.2 m it returns nothing. FINAL then never gets a range inside the tolerance. Kept: ground contact.
 
-| Condition | Prediction | Result | Verdict |
-|---|---|---|---|
-| Camera pitched down 5° | Stops at about 0.75 m (`0.30/tan 21.7°`), failing on range; no range beyond about 3.4 m, so 1–3 timeouts; 0–1/10 succeed | **0/10.** 6 `range`, stopped at **0.774–0.794 m**; 4 `timeout` | Mechanism right. Stop distance 3 cm further than predicted (= the +4 cm bias above). Timeouts underestimated: far-field blindness hurt more than expected |
-| Detector at 2 Hz | VERIFY needs 2 fresh frames in 0.5 s but gets ≤ 1, so it loops FINAL↔VERIFY and times out; 0–2/10 | **1/10.** All 10 parked at **1.03–1.07 m** (inside the band!) and looped VERIFY↔FINAL about every 1 s | Correct. A design bug: VERIFY's window is in seconds instead of detector frames |
+### 4.4 Stress tests (seeds 0-9)
 
-**4.5 Latency budget** (20 main trials, means per perception+control cycle): detector **15.2 ms (93 %)**, identification 0.5,
-tracker 0.12, planner 0.28 (worst 9.7), mapping 0.15 (in the scan callback). Full cycle **16.4 ms**, worst 31.5 ms, so **the detector is
-the bottleneck**, with 6× headroom against the 5 Hz budget.
+The predictions were committed before the runs (`docs/stress_predictions.md`, see git log).
 
-**4.6 Failure analysis** (plots `results/failures/`, state logs in `results/runs/<tag>/seed_N.json`)
-1. **Blocked approach loop (seeds 13, 18).** The robot stops about 1.9 m from the chair, facing it, and repeats `APPROACH→BACKUP` every 6 s
-   until the timeout. In seed 13 the blue decoy stands in the way (`approached = decoy0`). *Root cause:* the side-switch (`standoff_shift`) only
-   fires when stuck in FINAL. After BACKUP in APPROACH it re-plans to the *same* blocked stand-off point. *Next:* bump `standoff_shift` on every stuck, and
-   mark the blocking cells in the grid.
-2. **Final approach starves (seeds 6, 11).** It flips `FINAL→APPROACH→FINAL` every 3 s. Seed 6 ends 1.07 m from the chair but at −69° heading, facing
-   the red barrel. *Root cause:* up close, the chair box gets cut by the image edge or fails the span test, so no fresh measurements arrive. FINAL then turns
-   towards the tracked position, which is biased by odometry drift, and turns away from the chair. *Next:* fall back to the last camera bearing instead of the odometry
-   track, and reverse slowly to bring the whole chair back into view.
-3. **Timing assumption in VERIFY (stress S2):** the check counts frames inside a fixed 0.5 s, so it breaks whenever detections arrive more slowly than
-   4 Hz. *Next:* wait for N detector frames instead of N seconds.
+**Camera pitched down 5 deg.**
+- *Predicted:* the robot stops at about 0.75 m (0.30 / tan(21.7 deg)) and fails on range. No range can be measured beyond about 3.4 m, so 1-3 timeouts. 0-1/10 succeed.
+- *Result:* 0/10. 6 failed on range, stopping at 0.774-0.794 m, and 4 timed out.
+- *Verdict:* the mechanism was right. The stop is 3 cm further out than predicted, which is the same +4 cm bias as in 4.2. I underestimated the
+  timeouts: losing range on far targets hurt more than expected.
 
-**Not tested:** real wheel dynamics or slip (kinematic base), moving obstacles, more than one red chair, other chair models (one mesh,
-so detector generalisation is unknown), real camera images, arenas larger than 8 m, a weaker CPU, and camera–LiDAR fusion (skipped for time).
+**Detector at 2 Hz.**
+- *Predicted:* VERIFY needs 2 new frames within 0.5 s and only gets one, so it loops between FINAL and VERIFY and times out. 0-2/10 succeed.
+- *Result:* 1/10. All 10 trials stopped at 1.03-1.07 m, which is inside the success band, then looped VERIFY/FINAL about once a second.
+- *Verdict:* correct. It's a real bug: VERIFY's window is in seconds when it should be in detector frames.
+
+### 4.5 Latency (20 main trials, mean per cycle)
+
+| Step | Mean | Worst |
+|---|---|---|
+| Detector | 15.2 ms (93 %) | 23.7 ms |
+| Red check | 0.5 ms | 6.5 ms |
+| Tracker | 0.12 ms | 0.34 ms |
+| Planner | 0.28 ms | 9.7 ms |
+| Mapping (runs in the scan callback) | 0.15 ms | 0.55 ms |
+| Whole cycle | 16.4 ms | 31.5 ms |
+
+The detector is the bottleneck. Even the worst cycle is far inside the 200 ms that 5 Hz allows.
+
+### 4.6 Failures
+
+The plots are in `results/failures/` and the state logs in `results/runs/main/`.
+
+1. **Approach blocked (seeds 13, 18).**
+   - *What happens:* the robot stops about 1.9 m from the chair, facing it, and repeats APPROACH, BACKUP, APPROACH every 6 s until the timeout.
+     In seed 13 the blue decoy is in the way.
+   - *Cause:* the robot only switches to another side of the chair when it gets stuck in FINAL. After a BACKUP in APPROACH it plans to the
+     same blocked spot again.
+   - *Fix:* switch sides on every stuck event, and mark the blocking cells in the grid.
+2. **No measurements close to the chair (seeds 6, 11).**
+   - *What happens:* the state flips FINAL, APPROACH, FINAL every 3 s. Seed 6 ends 1.07 m away but turned 69 deg, facing the red barrel.
+   - *Cause:* up close, the chair box gets cut off by the image edge or fails the span check, so no new measurements come in. FINAL then turns towards
+     the tracked position, which carries odometry drift, and turns away from the chair.
+   - *Fix:* use the last camera bearing instead, and back up slowly until the whole chair is in view again.
+3. **VERIFY timing (stress test 2).**
+   - *What happens:* VERIFY fails whenever detections arrive slower than about 4 Hz.
+   - *Cause:* it counts frames inside a fixed 0.5 s window.
+   - *Fix:* wait for a number of detector frames instead of a fixed time.
+
+**Not tested:**
+- wheel dynamics and slip
+- moving obstacles
+- more than one red chair
+- other chair models (only one geometry, so how well the detector generalises is unknown)
+- real camera images
+- arenas bigger than 8 m
+- slower CPUs
+- camera-LiDAR fusion
 
 ## 5. Status
-**Works:** seeded scenes, the ROS 2 pipeline, one command per trial, fine-tuned detection at 15 ms on CPU, decoy rejection (0 wrong targets in all 50 closed-loop trials),
-cm-level stops and no collisions. **Doesn't:** failure modes 1–3 above (4/20 timeouts). **With another day:** fix failure modes 1–3, add LiDAR range inside the
-camera bearing as a pitch-robust second opinion, replace EXPLORE with frontier exploration, and run 50+ seeds.
+
+**Works:**
+- the full ROS 2 pipeline, one command per trial
+- detection on CPU in 15 ms
+- no wrong targets in any of the 50 closed-loop trials
+- centimetre-level stops and no collisions
+
+**Doesn't work yet:** the three failure modes above.
+
+**With another day:**
+- fix those three failure modes
+- add a LiDAR range check along the detection bearing so a pitched camera doesn't fool ranging
+- frontier exploration
+- run 50+ seeds

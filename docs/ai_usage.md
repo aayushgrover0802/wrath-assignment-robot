@@ -1,18 +1,24 @@
-# AI usage note
+# AI usage
 
-**Tools.** Claude (Anthropic) as a pair-programmer, used stage by stage: planning the architecture, writing first drafts of
-every module and script, debugging from logs I pasted back, and drafting these docs. Ultralytics was used to fine-tune YOLO11n.
-I ran everything on my machine, checked each stage before committing it, and chose what to keep. The commit history shows the order.
+I used Claude as a coding assistant on this project, mostly to write code faster and to help debug from logs. I also used it to tidy up
+the docs. The decisions about what to build and what to cut were mine:
+- PyBullet and ROS 2
+- the venv setup
+- cutting scope to fit the time
+- fine-tuning the detector after the pretrained one failed
 
-**Where the AI was wrong or misleading, and how I found out:**
-1. **"COCO's `chair` class is enough, no training needed."** That was the AI's starting assumption in `core/detector.py`. The offline test
-   (`eval/offline_eval.py`) showed red-chair recall of **0.26**, with nothing detected beyond 4 m. Fine-tuning on auto-labelled sim frames raised it to 0.96.
-2. **A safety layer that blocked the robot.** The first version treated a box *beside* the robot as "in front" (corridor too wide, steep
-   side beams included). Seed 7 timed out 1.8 m from the chair. Per-tick debug prints of the closest LiDAR return
-   (lateral 0.21 m, beside the robot) showed it. The fix: only returns in front of the body count.
-3. **Collision check.** The first check used only PyBullet contacts and reported "no contact" with the robot standing *under* a chair seat (0.26 m robot,
-   0.40 m seat). A test that placed the robot on the chair caught it, and footprint overlap was added.
-4. **A timing assumption in VERIFY** (it requires 2 frames in 0.5 s). Nobody spotted it in review. It was found by writing the stress-test prediction for
-   "detector at 2 Hz" and then confirmed by the test (9/10 timeouts, all parked at 1.03–1.07 m).
-5. **The environment:** the suggested `pip install matplotlib` picked up Ubuntu's NumPy-1 build, which crashed with NumPy 2. Fixed by pinning
-   `matplotlib>=3.8` in the venv.
+I ran every stage, test and batch myself on my laptop, checked the outputs before each commit, and the stage-by-stage history in git shows how it
+came together. Ultralytics was used to fine-tune YOLO11n.
+
+Places where the AI suggestion was wrong, and how I caught it:
+
+1. **The detector.** The first version assumed the COCO-pretrained `chair` class would be enough. The offline test showed a recall of 0.26 on
+   the simulated chairs, with nothing found beyond 4 m. I fine-tuned on auto-labelled simulator frames, which brought recall to 0.96.
+2. **The safety layer.** It stopped the robot for a box that was next to it, not in front of it. Seed 7 timed out 1.8 m from the chair. I found
+   the problem by printing the closest LiDAR return each tick (0.21 m to the side), and changed the check to only count returns ahead of the robot.
+3. **Collision detection.** It only used PyBullet contacts and reported no collision with the robot standing under a chair seat. A test with the
+   robot placed on the chair showed this, so I added a footprint overlap check.
+4. **The VERIFY step.** It assumed detections arrive at 10 Hz (2 frames within 0.5 s). Writing the prediction for the 2 Hz detector test
+   exposed this, and the test confirmed it (9/10 timeouts with the robot already in position).
+5. **The environment.** Installing matplotlib picked up Ubuntu's copy built for NumPy 1, which crashed with my NumPy 2. I pinned `matplotlib>=3.8`
+   in the venv to fix it.
